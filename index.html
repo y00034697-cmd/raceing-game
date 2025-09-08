@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Straight Kart — 3D Kart Track (Three.js)</title>
+<style>
+  html,body{height:100%;margin:0;background:#0b1020;color:#fff;font-family:Inter,Arial}
+  #info { position: absolute; left: 12px; top: 12px; z-index:10; background:rgba(0,0,0,0.35); padding:8px 12px; border-radius:8px; font-size:13px;}
+  #game { width:100%; height:100%; display:block; }
+  #hud { position:absolute; right:12px; top:12px; background:rgba(0,0,0,0.35); padding:8px 12px; border-radius:8px; font-size:13px; text-align:right;}
+  a{color:#8bd3ff}
+  .small { font-size:12px; color:#cbd8ff; display:block; margin-top:4px }
+</style>
+</head>
+<body>
+<div id="info">
+  <strong>Straight Kart — 3D Starter</strong>
+  <div class="small">Move: A / D or ← / → &nbsp; • &nbsp; Throttle: W / ↑ &nbsp; • &nbsp; Brake: S / ↓ &nbsp; • &nbsp; Boost: Space</div>
+  <div class="small">Collect rings, pass through gates, reach the finish.</div>
+</div>
+<div id="hud">Speed: <span id="spd">0</span> m/s<br>Rings: <span id="rings">0</span></div>
+<canvas id="game"></canvas>
+
+<!-- Three.js from CDN -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.2/examples/js/controls/OrbitControls.js"></script>
+
+<script>
+/*
+  STRAIGHT KART — single-file Three.js kart starter
+  - Straight detailed track, procedural textures, roadside props
+  - Simple arcade kart physics (accel/brake/steer/boost)
+  - Collectibles (rings), gates, finish line
+  - Drop into GitHub Pages as index.html
+*/
+
+/* ---------------------------
+   Basic three.js setup
+   --------------------------- */
+const canvas = document.getElementById('game');
+const renderer = new THREE.WebGLRenderer({canvas, antialias: true});
+renderer.setPixelRatio(window.devicePixelRatio ? window.devicePixelRatio : 1);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x0b1020, 0.0008);
+
+const camera = new THREE.PerspectiveCamera(60, 2, 0.1, 10000);
+camera.position.set(0, 6, -15);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enabled = false; // disable manual orbit by default
+
+/* ---------------------------
+   Lighting
+   --------------------------- */
+const hemi = new THREE.HemisphereLight(0xa6c3ff, 0x202033, 0.9);
+scene.add(hemi);
+
+const sun = new THREE.DirectionalLight(0xfff1d6, 1.0);
+sun.position.set(300, 500, -400);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.left = -400; sun.shadow.camera.right = 400;
+sun.shadow.camera.top = 400; sun.shadow.camera.bottom = -400;
+sun.shadow.camera.near = 10; sun.shadow.camera.far = 1200;
+scene.add(sun);
+
+/* ---------------------------
+   Utility: procedural textures
+   --------------------------- */
+// small canvas pattern for road
+function makeRoadTexture() {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 256;
+  const ctx = c.getContext('2d');
+
+  // background
+  ctx.fillStyle = '#2c2f36';
+  ctx.fillRect(0,0,c.width,c.height);
+
+  // subtle noise
+  for (let i=0;i<4000;i++){
+    ctx.fillStyle = 'rgba(0,0,0,' + (Math.random()*0.06) + ')';
+    ctx.fillRect(Math.random()*c.width, Math.random()*c.height, Math.random()*2, Math.random()*2);
+  }
+
+  // center dashed line
+  ctx.fillStyle = '#f6f6f6';
+  const w = 6, gap = 36;
+  for (let x=0; x<c.width; x += w+gap) {
+    ctx.fillRect(x, c.height/2 - 6, w, 12);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(10, 1);
+  return tex;
+}
+
+function makeColorTexture(hex, w=256,h=256) {
+  const c = document.createElement('canvas');
+  c.width=w; c.height=h;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = hex;
+  ctx.fillRect(0,0,w,h);
+  return new THREE.CanvasTexture(c);
+}
+
+/* ---------------------------
+   Track geometry (straight)
+   - We'll build a long straight "strip" road of segments.
+   - Each segment can contain props and decorations to add detail.
+   --------------------------- */
+const TRACK_LENGTH = 4000;   // length of track in units
+const SEGMENT_LENGTH = 40;   // length of one repeated segment
+const TRACK_WIDTH = 12;
+const roadTex = makeRoadTexture();
+
+const trackGroup = new THREE.Group();
+scene.add(trackGroup);
+
+/* ground under and around the track */
+const groundGeo = new THREE.PlaneGeometry(5000, 6000);
+const grassTex = makeColorTexture('#1b3b17', 512,512);
+grassTex.wrapS = grassTex.wrapT = THREE.RepeatWrapping;
+grassTex.repeat.set(40,60);
+const groundMat = new THREE.MeshLambertMaterial({map: grassTex});
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI/2;
+ground.position.y = -0.05;
+ground.receiveShadow = true;
+scene.add(ground);
+
+/* center road */
+const roadGeo = new THREE.PlaneGeometry(TRACK_WIDTH, TRACK_LENGTH, 1, TRACK_LENGTH/SEGMENT_LENGTH);
+const roadMat = new THREE.MeshStandardMaterial({map: roadTex, roughness:0.8});
+roadMat.side = THREE.DoubleSide;
+const road = new THREE.Mesh(roadGeo, roadMat);
+road.rotation.x = -Math.PI/2;
+road.position.z = TRACK_LENGTH/2 - SEGMENT_LENGTH/2;
+road.receiveShadow = true;
+road.castShadow = false;
+trackGroup.add(road);
+
+/* raised edges (curbs) */
+const curbMat = new THREE.MeshStandardMaterial({color:0x8b6b4b, roughness:0.75});
+const curbLeft = new THREE.BoxGeometry(1, 0.8, TRACK_LENGTH);
+const curbRLeft = new THREE.Mesh(curbLeft, curbMat);
+curbRLeft.position.set(-TRACK_WIDTH/2 - 0.5, 0.4, TRACK_LENGTH/2 - SEGMENT_LENGTH/2);
+curbRLeft.castShadow = curbRLeft.receiveShadow = true;
+trackGroup.add(curbRLeft);
+
+const curbRight = new THREE.Mesh(curbLeft, curbMat);
+curbRight.position.set(TRACK_WIDTH/2 + 0.5, 0.4, TRACK_LENGTH/2 - SEGMENT_LENGTH/2);
+curbRight.castShadow = curbRight.receiveShadow = true;
+trackGroup.add(curbRight);
+
+/* lane stripes as thin geometry */
+const stripeGeo = new THREE.PlaneGeometry(0.2, TRACK_LENGTH);
+const stripeMat = new THREE.MeshStandardMaterial({color:0xffffff});
+const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+stripe.rotation.x = -Math.PI/2;
+stripe.position.set(0, 0.01, TRACK_LENGTH/2 - SEGMENT_LENGTH/2);
+stripe.receiveShadow = true;
+trackGroup.add(stripe);
+
+/* ---------------------------
+   Decorative props per segment
+   --------------------------- */
+const propsGroup = new THREE.Group();
+trackGroup.add(propsGroup);
+
+function makeBanner(x, z, facing=1) {
+  const pole = new THREE.CylinderGeometry(0.12, 0.12, 4, 8);
+  const poleMat = new THREE.MeshStandardMaterial({color:0x444444});
+  const poleMesh = new THREE.Mesh(pole, poleMat);
+  poleMesh.position.set(x, 2, z);
+  poleMesh.castShadow = true;
+  poleMesh.receiveShadow = false;
+
+  // banner (simple textured plane)
+  const bCanvas = document.createElement('canvas'); bCanvas.width=256; bCanvas.height=128;
+  const ctx = bCanvas.getContext('2d');
+  ctx.fillStyle = '#ff8c42'; ctx.fillRect(0,0,256,128);
+  ctx.fillStyle = '#ffffff'; ctx.font = 'bold 48px serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('KART', 128, 64);
+  const bmp = new THREE.CanvasTexture(bCanvas);
+  bmp.wrapS=bmp.wrapT=THREE.ClampToEdgeWrapping;
+
+  const bannerGeo = new THREE.PlaneGeometry(4,1.8);
+  const bannerMat = new THREE.MeshStandardMaterial({map: bmp, side: THREE.DoubleSide});
+  const banner = new THREE.Mesh(bannerGeo, bannerMat);
+  banner.position.set(x + facing*1.2, 2.0, z);
+  banner.rotation.y = facing>0 ? Math.PI/6 : -Math.PI/6;
+  banner.castShadow = true;
+
+  const g = new THREE.Group();
+  g.add(poleMesh, banner);
+  return g;
+}
+
+function makeLamp(x, z) {
+  const base = new THREE.CylinderGeometry(0.18,0.3,0.6,8);
+  const pole = new THREE.CylinderGeometry(0.08,0.08,3,8);
+  const bulb = new THREE.SphereGeometry(0.35, 8,8);
+  const baseM = new THREE.MeshStandardMaterial({color:0x555444});
+  const poleM = new THREE.MeshStandardMaterial({color:0x222831});
+  const bulbM = new THREE.MeshStandardMaterial({emissive:0xfff7e0, emissiveIntensity:0.8, color:0x202020});
+  const baseMesh = new THREE.Mesh(base, baseM);
+  baseMesh.position.set(x, 0.3, z);
+  const poleMesh = new THREE.Mesh(pole, poleM); poleMesh.position.set(x, 1.9, z);
+  const bulbMesh = new THREE.Mesh(bulb, bulbM); bulbMesh.position.set(x, 3.1, z);
+  baseMesh.castShadow = poleMesh.castShadow = bulbMesh.castShadow = true;
+  const light = new THREE.PointLight(0xfff1c7, 0.8, 12, 2);
+  light.position.set(x, 3.1, z);
+  light.castShadow = false;
+  const g = new THREE.Group();
+  g.add(baseMesh, poleMesh, bulbMesh, light);
+  return g;
+}
+
+function makeTree(x, z) {
+  const trunk = new THREE.CylinderGeometry(0.3,0.45,2.4,8);
+  const trunkM = new THREE.MeshStandardMaterial({color:0x6b3f2a});
+  const tmesh = new THREE.Mesh(trunk, trunkM); tmesh.position.set(x, 1.2, z);
+  const leaves = new THREE.ConeGeometry(1.8, 3.2, 8);
+  const leavesM = new THREE.MeshStandardMaterial({color:0x1e6f2e});
+  const lmesh = new THREE.Mesh(leaves, leavesM); lmesh.position.set(x, 3.0, z);
+  lmesh.castShadow = true;
+  tmesh.castShadow = true;
+  const g = new THREE.Group(); g.add(tmesh, lmesh); return g;
+}
+
+/* lay out props every few segments for detail */
+for (let z = 60; z < TRACK_LENGTH - 80; z += 80) {
+  // alternate left/right and vary offset
+  const side = (z / 80) % 2 === 0 ? -1 : 1;
+  const offset = TRACK_WIDTH/2 + 4 + Math.random()*6;
+  propsGroup.add(makeBanner(side * offset, z, -side));
+  propsGroup.add(makeLamp(side * (offset - 2), z+12));
+  // add small trees in clusters
+  for (let t = 0; t < 3; t++) {
+    const tx = side * (offset + 4 + Math.random()*6);
+    const tz = z + t * 8 + (Math.random()*16 - 8);
+    propsGroup.add(makeTree(tx, tz));
+  }
+}
+
+/* place some decorative ramps and ramps (small bumps) */
+const ramps = new THREE.Group();
+trackGroup.add(ramps);
+function makeRamp(x,z, scale=1) {
+  const geo = new THREE.BoxGeometry(6*scale, 1.2*scale, 12*scale);
+  const mat = new THREE.MeshStandardMaterial({color:0x7f5a3b, roughness:0.9});
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, 0.5*scale, z);
+  mesh.rotation.x = -Math.PI * 0.06; // gentle angle visually
+  mesh.castShadow = true; mesh.receiveShadow = true;
+  return mesh;
+}
+for (let z=220; z<TRACK_LENGTH - 300; z += 600) {
+  ramps.add(makeRamp(0, z, 1.0));
+  ramps.add(makeRamp(-6, z+120, 0.7));
+  ramps.add(makeRamp(6, z+240, 0.7));
+}
+
+/* finish line */
+const finishGroup = new THREE.Group();
+const finishZ = TRACK_LENGTH - 40;
+const finPoleMat = new THREE.MeshStandardMaterial({color:0x333333});
+const p1 = new THREE.CylinderGeometry(0.12,0.12,4,8);
+const poleA = new THREE.Mesh(p1, finPoleMat); poleA.position.set(-6,2,finishZ);
+const poleB = new THREE.Mesh(p1, finPoleMat); poleB.position.set(6,2,finishZ);
+finishGroup.add(poleA, poleB);
+const finishCanvas = document.createElement('canvas');
+finishCanvas.width=512; finishCanvas.height=128;
+const fctx = finishCanvas.getContext('2d');
+fctx.fillStyle='#ffffff'; fctx.fillRect(0,0,512,128);
+fctx.fillStyle='#111111'; fctx.font='bold 80px serif';
+fctx.textAlign='center'; fctx.fillText('FINISH', 256,78);
+const finTex = new THREE.CanvasTexture(finishCanvas);
+const finFlag = new THREE.Mesh(new THREE.PlaneGeometry(12,2.6), new THREE.MeshStandardMaterial({map:finTex, side:THREE.DoubleSide}));
+finFlag.position.set(0,2.1,finishZ);
+finishGroup.add(finFlag);
+trackGroup.add(finishGroup);
+
+/* ---------------------------
+   Rings (collectibles)
+   --------------------------- */
+const ringsGroup = new THREE.Group();
+scene.add(ringsGroup);
+const ringGeom = new THREE.TorusGeometry(1.0, 0.25, 16, 32);
+const ringMat = new THREE.MeshStandardMaterial({emissive: 0xffd34d, emissiveIntensity:0.9, color:0xffb84d});
+const ringPositions = [];
+for (let z = 120; z < TRACK_LENGTH - 120; z += 160) {
+  const offset = (Math.random()* (TRACK_WIDTH/2 - 1)) * (Math.random()<0.5 ? -1 : 1);
+  const r = new THREE.Mesh(ringGeom, ringMat);
+  r.position.set(offset, 1.9 + Math.sin(z*0.02)*0.2, z);
+  r.rotation.x = Math.PI/2;
+  r.castShadow = true;
+  ringsGroup.add(r);
+  ringPositions.push({mesh:r, z: z});
+}
+
+/* ---------------------------
+   Player kart (simple)
+   --------------------------- */
+const kart = new THREE.Group();
+scene.add(kart);
+kart.position.set(0, 0.4, 8);
+kart.castShadow = true;
+kart.receiveShadow = true;
+
+// simple body
+const body = new THREE.BoxGeometry(2.2, 0.6, 3.2);
+const bodyMat = new THREE.MeshStandardMaterial({color:0xd2691e, metalness:0.2, roughness:0.4});
+const bodyMesh = new THREE.Mesh(body, bodyMat);
+bodyMesh.position.y = 0.6; bodyMesh.castShadow=true;
+kart.add(bodyMesh);
+
+// wheels
+function wheelMesh() {
+  const g = new THREE.CylinderGeometry(0.4,0.4,0.6,12);
+  const m = new THREE.MeshStandardMaterial({color:0x111111});
+  const mm = new THREE.Mesh(g,m); mm.rotation.z = Math.PI/2;
+  mm.castShadow = true; return mm;
+}
+const wfl = wheelMesh(); wfl.position.set(-1.0,0.2,1.0);
+const wfr = wheelMesh(); wfr.position.set(1.0,0.2,1.0);
+const wbl = wheelMesh(); wbl.position.set(-1.0,0.2,-1.0);
+const wbr = wheelMesh(); wbr.position.set(1.0,0.2,-1.0);
+kart.add(wfl,wfr,wbl,wbr);
+
+// simple player camera offset target
+const cameraTarget = new THREE.Object3D();
+cameraTarget.position.set(0, 2.4, 0);
+kart.add(cameraTarget);
+
+/* ---------------------------
+   Kart physics parameters
+   --------------------------- */
+const state = {
+  pos: kart.position.clone(),
+  heading: 0,         // radians: 0 facing +Z
+  speed: 0,
+  steer: 0,           // -1..1
+  throttle: 0,        // -1..1
+  onGround: true,
+  ringsCollected: 0,
+  finished: false,
+};
+
+const params = {
+  maxSpeed: 32,        // units/s
+  accel: 60,           // units/s^2
+  brake: 120,
+  drag: 6,
+  steerSpeed: 3.2,     // steering responsiveness
+  turnRadiusAtZero: 0.04,
+  boostAmount: 18,
+};
+
+/* ---------------------------
+   Input
+   --------------------------- */
+const keys = {};
+window.addEventListener('keydown', (e) => { keys[e.code] = true; if (e.code === 'Space') e.preventDefault(); });
+window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+/* ---------------------------
+   Simple collision helpers
+   --------------------------- */
+function pointOnTrackZ() { return state.pos.z; }
+function isPastFinish() { return state.pos.z >= finishZ; }
+
+/* ---------------------------
+   Animation / Update loop
+   --------------------------- */
+let last = performance.now();
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w/h; camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize, false); resize();
+
+function update(dt) {
+  // dt in seconds
+  // read inputs
+  const left = keys['ArrowLeft'] || keys['KeyA'];
+  const right = keys['ArrowRight'] || keys['KeyD'];
+  const up = keys['ArrowUp'] || keys['KeyW'];
+  const down = keys['ArrowDown'] || keys['KeyS'];
+
+  // throttle/brake
+  state.throttle = up ? 1 : (down ? -1 : 0);
+  // steering: stronger steering at low speed, less at high speed
+  let steerInput = (left ? -1 : 0) + (right ? 1 : 0);
+  // if speed is near 0, allow sharper rotation
+  const speedFactor = Math.max(0.12, 1 - Math.abs(state.speed) / params.maxSpeed);
+  state.steer = THREE.MathUtils.lerp(state.steer, steerInput * speedFactor, Math.min(1, dt * params.steerSpeed));
+
+  // accelerate / brake
+  if (state.throttle > 0) {
+    state.speed += params.accel * state.throttle * dt;
+  } else if (state.throttle < 0) {
+    state.speed -= params.brake * Math.abs(state.throttle) * dt;
+  } else {
+    // passive drag
+    const drag = params.drag * dt;
+    if (state.speed > drag) state.speed -= drag;
+    else if (state.speed < -drag) state.speed += drag;
+    else state.speed = 0;
+  }
+  // clamp
+  state.speed = THREE.MathUtils.clamp(state.speed, -params.maxSpeed*0.3, params.maxSpeed);
+
+  // handle boost (Space)
+  if (keys['Space']) {
+    state.speed = Math.min(state.speed + params.boostAmount * dt * 6, params.maxSpeed * 1.4);
+  }
+
+  // steering modifies heading more when slower -> arcade feel
+  const turn = state.steer * (0.8 + 1.6 * (1 - Math.abs(state.speed) / params.maxSpeed));
+  state.heading -= turn * dt * 1.6;
+
+  // integrate position forward along +Z axis (heading rotates kart yaw)
+  // Forward vector (local +Z)
+  const forward = new THREE.Vector3(Math.sin(state.heading), 0, Math.cos(state.heading));
+  // move
+  state.pos.addScaledVector(forward, state.speed * dt);
+
+  // keep on center X constrained within track edge but allow slight out-of-bounds
+  const maxX = TRACK_WIDTH/2 - 0.9;
+  state.pos.x = THREE.MathUtils.clamp(state.pos.x, -maxX - 6, maxX + 6);
+
+  // snap down Y to ground height (flat ground)
+  state.pos.y = 0.4;
+
+  // update kart transform
+  kart.position.copy(state.pos);
+  kart.rotation.y = -state.heading; // rotate so +Z forward
+
+  // wheel rotation animation (visual)
+  const wheelSpin = state.speed * dt * 4;
+  wfl.rotation.x -= wheelSpin; wfr.rotation.x -= wheelSpin; wbl.rotation.x -= wheelSpin; wbr.rotation.x -= wheelSpin;
+
+  // camera follows behind with smooth interpolation
+  const camOffset = new THREE.Vector3(0, 3.2, -10);
+  camOffset.applyAxisAngle(new THREE.Vector3(0,1,0), state.heading);
+  const desiredCamPos = new THREE.Vector3().copy(state.pos).add(camOffset);
+  camera.position.lerp(desiredCamPos, Math.min(1, dt * 4));
+  const desiredTarget = new THREE.Vector3().copy(state.pos).add(new THREE.Vector3(0,1.6,0));
+  camera.lookAt(desiredTarget);
+
+  // rotate rings and do simple collection test
+  for (const r of ringPositions) {
+    r.mesh.rotation.y += dt * 3.5;
+    // bob ring
+    r.mesh.position.y = 1.9 + Math.sin((performance.now()*0.002) + r.z * 0.01) * 0.25;
+    // collection: if player within radius and within z-range
+    const dz = r.z - state.pos.z;
+    const dx = r.mesh.position.x - state.pos.x;
+    if (Math.abs(dz) < 2.5 && Math.abs(dx) < 1.6) {
+      // collect
+      if (r.mesh.visible) {
+        r.mesh.visible = false;
+        state.ringsCollected++;
+        document.getElementById('rings').textContent = state.ringsCollected;
+        // small speed boost
+        state.speed = Math.min(params.maxSpeed * 1.05, state.speed + 3);
+      }
+    }
+  }
+
+  // finish detection
+  if (!state.finished && isPastFinish()) {
+    state.finished = true;
+    // show win message
+    const info = document.createElement('div');
+    info.style = 'position:absolute;left:50%;top:30%;transform:translateX(-50%);background:rgba(0,0,0,0.6);padding:18px;border-radius:12px;font-size:20px';
+    info.innerHTML = `<strong>You reached the finish!</strong><div style="font-size:14px;margin-top:6px">Rings: ${state.ringsCollected}</div><div style="margin-top:8px;font-size:13px">Press R to restart</div>`;
+    document.body.appendChild(info);
+    // store ref to remove later
+    state.winUI = info;
+  }
+
+  // update HUD speed (m/s)
+  document.getElementById('spd').textContent = Math.round(state.speed);
+
+  // restart
+  if (keys['KeyR']) {
+    resetRace();
+    keys['KeyR'] = false;
+  }
+}
+
+function resetRace() {
+  // reset position
+  state.pos.set(0, 0.4, 8);
+  state.heading = 0; state.speed = 0; state.steer = 0; state.throttle = 0;
+  state.ringsCollected = 0; state.finished = false;
+  document.getElementById('rings').textContent = '0';
+  ringPositions.forEach(r => { r.mesh.visible = true; });
+  if (state.winUI) { document.body.removeChild(state.winUI); state.winUI = null; }
+}
+
+/* render loop */
+function animate(now) {
+  now *= 0.001;
+  const dt = Math.min(0.05, (now - (animate.lastTime || now)));
+  animate.lastTime = now;
+
+  update(dt);
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+/* ---------------------------
+   Add helpful debug camera toggle & pointer lock
+   --------------------------- */
+window.addEventListener('dblclick', () => {
+  controls.enabled = !controls.enabled;
+  controls.update();
+});
+
+/* ---------------------------
+   Initial camera placement and tiny intro animation
+   --------------------------- */
+camera.position.set(0, 5, -18);
+camera.lookAt(kart.position);
+
+/* small ambient environmental objects (cloud bands as skydomes) */
+const cloudGeo = new THREE.SphereGeometry(4000, 32, 16);
+const cloudMat = new THREE.MeshBasicMaterial({color:0x0c1320, side:THREE.BackSide});
+const sky = new THREE.Mesh(cloudGeo, cloudMat);
+scene.add(sky);
+
+</script>
+</body>
+</html>
